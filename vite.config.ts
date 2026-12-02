@@ -1,19 +1,24 @@
 import { jsxLocPlugin } from "@builder.io/vite-plugin-jsx-loc";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import fs from "node:fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 
 // Compatibility shim for Node.js < 20 (replaces import.meta.dirname)
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const plugins = [react(), tailwindcss(), jsxLocPlugin()];
 
+const env = loadEnv(process.env.NODE_ENV || "development", __dirname, "");
+const basePath = process.env.VITE_BASE_PATH || env.VITE_BASE_PATH || "/";
+if (!/^\/(?:[A-Za-z0-9_-]+\/)*$/.test(basePath)) {
+  throw new Error("VITE_BASE_PATH must be / or a path like /bluesky/firehose/");
+}
+
 export default defineConfig({
   plugins,
-  base: '/bluesky/firehose/',
+  base: basePath,
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "client", "src"),

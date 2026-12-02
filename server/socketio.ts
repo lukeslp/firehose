@@ -9,7 +9,7 @@ export function setupSocketIO(httpServer: HTTPServer) {
       origin: "*",
       methods: ["GET", "POST"]
     },
-    path: '/socket.io'  // Caddy handle_path strips /bluesky/firehose prefix
+    path: '/socket.io'  // A reverse proxy must strip any public path prefix.
   });
 
   const firehose = getFirehoseService();

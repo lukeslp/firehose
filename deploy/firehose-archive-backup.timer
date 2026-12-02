@@ -1,5 +1,5 @@
 [Unit]
-Description=Hourly Bluesky firehose archive backup to Beast Galactus
+Description=Hourly Bluesky firehose archive backup to the backup host
 
 [Timer]
 OnCalendar=hourly

@@ -1,15 +1,15 @@
 [Unit]
-Description=Audit Bluesky firehose archive integrity on Beast Galactus
+Description=Audit Bluesky firehose archive integrity on the backup host
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/home/coolhand/.ssh/config
+ConditionPathExists=/home/firehose/.ssh/config
 
 [Service]
 Type=oneshot
-User=coolhand
-Group=coolhand
-WorkingDirectory=/home/coolhand
-ExecStart=/usr/bin/ssh -F /home/coolhand/.ssh/config -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none beast /Users/luke/bin/firehose-archive-backup.sh audit
+User=firehose
+Group=firehose
+WorkingDirectory=/home/firehose
+ExecStart=/usr/bin/ssh -F /home/firehose/.ssh/config -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none backup-host /usr/local/bin/firehose-archive-backup.sh audit
 TimeoutStartSec=30min
 Nice=10
 IOSchedulingClass=idle

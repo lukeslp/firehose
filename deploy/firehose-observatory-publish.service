@@ -5,15 +5,15 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=coolhand
-Group=coolhand
-WorkingDirectory=/home/coolhand/servers/firehose
-EnvironmentFile=/etc/dreamer/firehose-observatory.env
-Environment=HOME=/home/coolhand
-Environment=HF_HOME=/home/coolhand/firehose-data/observatory/huggingface
-Environment=HF_XET_CACHE=/home/coolhand/firehose-data/observatory/huggingface/xet
-Environment=HF_TOKEN_PATH=/home/coolhand/.cache/huggingface/token
-ExecStart=/home/coolhand/servers/firehose/observatory/.venv/bin/python /home/coolhand/servers/firehose/observatory/publisher.py publish
+User=firehose
+Group=firehose
+WorkingDirectory=/opt/firehose
+EnvironmentFile=/etc/firehose/firehose-observatory.env
+Environment=HOME=/home/firehose
+Environment=HF_HOME=/var/lib/firehose/observatory/huggingface
+Environment=HF_XET_CACHE=/var/lib/firehose/observatory/huggingface/xet
+Environment=HF_TOKEN_PATH=/home/firehose/.cache/huggingface/token
+ExecStart=/opt/firehose/observatory/.venv/bin/python /opt/firehose/observatory/publisher.py publish
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
@@ -31,7 +31,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 CapabilityBoundingSet=
 AmbientCapabilities=
-ReadWritePaths=/home/coolhand/firehose-data/observatory
+ReadWritePaths=/var/lib/firehose/observatory
 UMask=0077
 MemoryMax=1536M
 TasksMax=128

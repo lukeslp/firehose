@@ -26,6 +26,7 @@ build/
 .cursor/
 .codex/
 .gemini/
+.manus/
 CLAUDE.md
 .aider*
 
@@ -93,7 +94,10 @@ temp_*
 collection-state.json
 raw-archive/
 observatory/.venv/
-observatory/__pycache__/
+__pycache__/
+*.py[cod]
+.venv/
+observatory-state/
 
 # Daily collection placeholders (empty days get touched then deleted)
 archives/daily/*.json

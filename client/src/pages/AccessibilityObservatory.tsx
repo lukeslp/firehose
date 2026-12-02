@@ -205,7 +205,7 @@ export default function AccessibilityObservatory() {
             </p>
           </div>
           <a
-            href="/bluesky/firehose/"
+            href={import.meta.env.BASE_URL}
             className="min-h-11 rounded-md border border-border px-4 py-3 text-sm font-semibold hover:bg-muted"
           >
             Live firehose

@@ -53,7 +53,7 @@ export async function setupVite(app: Express, server: Server) {
 
 export function serveStatic(app: Express) {
   // When running built code with node dist/index.js, __dirname is dist/
-  // We need to go to dist/public (which is just ./public from dist/)
+  // Built static files live at dist/public.
   const distPath = path.resolve(__dirname, "public");
 
   console.log(`[Static] __dirname: ${__dirname}`);
@@ -71,10 +71,7 @@ export function serveStatic(app: Express) {
   const files = fs.readdirSync(distPath);
   console.log(`[Static] Files in distPath:`, files);
 
-  // Serve static files from root
-  // Caddy handle_path strips /bluesky/firehose, so when browser requests:
-  //   /bluesky/firehose/assets/index.js -> Express receives: /assets/index.js
-  // We serve from root to match what Caddy sends us
+  // Serve static files from root; a proxy must strip any public path prefix.
   app.use((req, res, next) => {
     console.log(`[Static] Request: ${req.method} ${req.url}`);
     next();

@@ -312,7 +312,7 @@ export default function Dashboard() {
           </div>
           <MoodMeter {...recentEnglishPercentages} sampleSize={recentEnglishTotal} />
           <a
-            href="/bluesky/firehose/accessibility/"
+            href={`${import.meta.env.BASE_URL}accessibility/`}
             className="rounded-md border border-border px-3 py-2 text-xs font-medium hover:bg-muted"
             aria-label={accessibilityPulse.currentRate == null
               ? 'Open Accessibility Observatory; waiting for observed image posts'

@@ -1,12 +1,10 @@
 #!/bin/bash
-# Firehose Service Startup Script
-# Starts the Bluesky Firehose Dashboard on port 5052
+# Start the built dashboard with the configured Node executable.
 
 set -e
 
-cd /home/coolhand/servers/firehose
+cd "$(dirname "${BASH_SOURCE[0]}")"
 
-# Runtime configuration belongs to the systemd unit/environment file. Pin the
-# executable so native modules are loaded by the same Node ABI used to build
-# and verify them instead of whichever `node` happens to be first on PATH.
-exec /home/coolhand/.nvm/versions/node/v24.18.0/bin/node dist/index.js
+# Use the same Node major used to build native modules.
+export NODE_ENV=production
+exec "${NODE_BINARY:-node}" dist/index.js

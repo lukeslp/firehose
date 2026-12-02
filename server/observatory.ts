@@ -54,7 +54,7 @@ type Snapshot = {
 
 const snapshotPath = () =>
   process.env.OBSERVATORY_SNAPSHOT_PATH ??
-  "/home/coolhand/firehose-data/observatory/public-snapshot.json";
+  path.join(process.env.OBSERVATORY_STATE_DIR ?? "./observatory-state", "public-snapshot.json");
 
 const EMPTY_STATUS: ObservatoryStatus = {
   state: "collecting",

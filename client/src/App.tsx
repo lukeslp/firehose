@@ -9,7 +9,7 @@ import AccessibilityObservatory from './pages/AccessibilityObservatory';
 
 function AppRouter() {
   const downloadsAlias = window.location.pathname.startsWith('/downloads/bluesky-alt-text');
-  const base = downloadsAlias ? '/downloads/bluesky-alt-text' : '/bluesky/firehose';
+  const base = downloadsAlias ? '/downloads/bluesky-alt-text' : import.meta.env.BASE_URL.replace(/\/$/, '');
   return (
     <Router base={base}>
       <Switch>

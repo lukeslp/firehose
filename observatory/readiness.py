@@ -45,12 +45,12 @@ class Config:
         urls = os.environ.get("OBSERVATORY_PUBLIC_URLS")
         return cls(
             raw_dir=pathlib.Path(
-                os.environ.get("RAW_ARCHIVE_DIR", "/home/coolhand/firehose-data/raw")
+                os.environ.get("RAW_ARCHIVE_DIR", "./raw-archive")
             ),
             state_dir=pathlib.Path(
                 os.environ.get(
                     "OBSERVATORY_STATE_DIR",
-                    "/home/coolhand/firehose-data/observatory",
+                    "./observatory-state",
                 )
             ),
             repo_id=os.environ.get(

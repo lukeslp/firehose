@@ -81,8 +81,8 @@ class Config:
     @classmethod
     def from_env(cls) -> "Config":
         return cls(
-            raw_dir=pathlib.Path(os.environ.get("RAW_ARCHIVE_DIR", "/home/coolhand/firehose-data/raw")),
-            state_dir=pathlib.Path(os.environ.get("OBSERVATORY_STATE_DIR", "/home/coolhand/firehose-data/observatory")),
+            raw_dir=pathlib.Path(os.environ.get("RAW_ARCHIVE_DIR", "./raw-archive")),
+            state_dir=pathlib.Path(os.environ.get("OBSERVATORY_STATE_DIR", "./observatory-state")),
             repo_id=os.environ.get("OBSERVATORY_HF_REPO", "lukeslp/bluesky-alt-text-observatory"),
             source_dir=pathlib.Path(os.environ.get("OBSERVATORY_SOURCE_DIR", pathlib.Path(__file__).resolve().parents[1])),
         )

@@ -5,14 +5,14 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-User=coolhand
-Group=coolhand
-WorkingDirectory=/home/coolhand/servers/firehose
-EnvironmentFile=/etc/dreamer/firehose-observatory.env
-Environment=HOME=/home/coolhand
-Environment=HF_HOME=/home/coolhand/firehose-data/observatory/huggingface
-Environment=HF_XET_CACHE=/home/coolhand/firehose-data/observatory/huggingface/xet
-ExecStart=/home/coolhand/servers/firehose/observatory/.venv/bin/python /home/coolhand/servers/firehose/observatory/readiness.py --require-complete
+User=firehose
+Group=firehose
+WorkingDirectory=/opt/firehose
+EnvironmentFile=/etc/firehose/firehose-observatory.env
+Environment=HOME=/home/firehose
+Environment=HF_HOME=/var/lib/firehose/observatory/huggingface
+Environment=HF_XET_CACHE=/var/lib/firehose/observatory/huggingface/xet
+ExecStart=/opt/firehose/observatory/.venv/bin/python /opt/firehose/observatory/readiness.py --require-complete
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
@@ -30,7 +30,7 @@ RestrictSUIDSGID=true
 LockPersonality=true
 CapabilityBoundingSet=
 AmbientCapabilities=
-ReadWritePaths=/home/coolhand/firehose-data/observatory
+ReadWritePaths=/var/lib/firehose/observatory
 UMask=0077
 MemoryMax=1536M
 TasksMax=128

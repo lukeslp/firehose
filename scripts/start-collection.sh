@@ -1,4 +1,7 @@
 #!/bin/bash
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+API_URL="http://127.0.0.1:${PORT:-3000}/api/trpc"
 #
 # Start Bluesky firehose collection window
 # Part of stratified sampling system for corpus linguistics research
@@ -9,7 +12,7 @@
 
 set -e
 
-# Determine collection window based on current hour (CST)
+# Determine collection window based on the local clock
 HOUR=$(date +%H)
 case "$HOUR" in
   02) WINDOW="02:00" ;;
@@ -22,23 +25,23 @@ case "$HOUR" in
       WINDOW="$1"
     else
       echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: Not a scheduled collection window (hour=$HOUR)"
-      echo "Scheduled windows: 02:00, 08:00, 13:00, 19:00 CST"
+      echo "Scheduled windows: 02:00, 08:00, 13:00, 19:00 (local time)"
       exit 1
     fi
     ;;
 esac
 
 # Check if firehose service is running
-if ! pgrep -f "node.*firehose" > /dev/null; then
+if ! curl -fsS "${API_URL}/firehose.stats" > /dev/null; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: Firehose service not running"
-  echo "Start the main service first: python /home/coolhand/service_manager.py start firehose"
+  echo "Start the main service first: pnpm start"
   exit 1
 fi
 
 # Enable collection via API
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting collection window: $WINDOW"
 
-RESPONSE=$(curl -s -X POST "http://localhost:5052/api/trpc/firehose.enableCollection" \
+RESPONSE=$(curl -s -X POST "${API_URL}/firehose.enableCollection" \
   -H "Content-Type: application/json" \
   -d '{"json":{"window":"'"$WINDOW"'"}}' 2>&1)
 
@@ -47,7 +50,7 @@ if echo "$RESPONSE" | grep -q "success"; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Filters: English only, original posts, 10-500 words, minimal URLs/mentions"
   
   # Log to collection manifest
-  MANIFEST="/home/coolhand/html/firehose/collection-manifest.log"
+  MANIFEST="$PROJECT_DIR/collection-manifest.log"
   echo "$(date '+%Y-%m-%d %H:%M:%S'),window_start,$WINDOW" >> "$MANIFEST"
   
   exit 0

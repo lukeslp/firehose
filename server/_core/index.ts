@@ -39,10 +39,10 @@ async function startServer() {
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
-  // OAuth callback at root (Caddy strips /bluesky/firehose prefix)
+  // A reverse proxy must strip any configured public path prefix.
   registerOAuthRoutes(app);
 
-  // tRPC API at root (Caddy strips /bluesky/firehose prefix)
+  // tRPC remains at root for standalone and prefix-stripping proxy setups.
   app.use(
     "/api/trpc",
     createExpressMiddleware({

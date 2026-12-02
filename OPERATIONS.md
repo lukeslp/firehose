@@ -1,20 +1,26 @@
 # Firehose operations
 
-Production URL: `https://dr.eamer.dev/bluesky/firehose/` · Loopback service:
-`127.0.0.1:5052` · Unit: `firehose.service` · Working tree:
-`/home/coolhand/servers/firehose` · Aggregate database:
-`/home/coolhand/servers/firehose/firehose.db`
+I keep the dashboard, archive, and publisher separately configurable. The files
+in `deploy/` are examples, not a record of a live deployment. They assume a
+`firehose` service account, source at `/opt/firehose`, data at `/var/lib/firehose`,
+and environment files at `/etc/firehose`. Adapt these paths, create writable
+directories with mode 0700, and configure the account before installing units.
+The examples bind loopback port 5052. Build with `VITE_BASE_PATH` matching the
+public proxy prefix as described in the README, and forward WebSocket upgrades
+while stripping the prefix. `NODE_BINARY` can select an absolute Node executable.
 
-Native systemd and the live Caddyfile are authoritative on drummer. The legacy
-`service_manager.py` / `sm` registry is not the production control plane.
+Local defaults use `./raw-archive` and `./observatory-state` from the working
+directory. The example units set explicit data paths. Set `OBSERVATORY_STATE_DIR`
+in the dashboard environment to read the publisher's `public-snapshot.json`,
+or override the exact file with `OBSERVATORY_SNAPSHOT_PATH`.
 
 ## Storage model
 
-The service deliberately separates three different products:
+The service deliberately separates four data products:
 
 | Data | Format | Default | Retention |
 | --- | --- | --- | --- |
-| Dashboard history | SQLite minute counts only | Always on | 48 hours |
+| Dashboard history | SQLite minute counts only | With `DATABASE_URL` set | 48 hours |
 | Filtered research corpus | SQLite `posts` rows | Off; operator collection windows | Operator-managed |
 | Raw observatory event log | Rotated NDJSON.zst segments | Explicit opt-in | 24 hours and 2 GiB by default |
 | Accessibility observatory state | SQLite + public-safe JSON snapshot | Separate timers | 5 GiB hard sampling envelope |
@@ -55,29 +61,11 @@ Segments are:
 Interrupted `.partial` files are never treated as sealed data. They count toward
 the quota and age out under the same retention rule.
 
-### Capacity basis
-
-On 2026-09-02, an in-memory 29.61-second production sample measured:
-
-- 1,386 post events;
-- 822 raw bytes/event;
-- 240 zstd bytes/event;
-- 0.292 compressed/raw ratio;
-- approximately 0.90 GiB/day at the observed event rate.
-
-The first 15-minute production segment then sealed 47,482 events: 41.1 MB raw
-became 11.5 MB zstd (0.279 ratio), or approximately 1.03 GiB/day if that rate
-were sustained. Its zstd integrity, manifest SHA-256, and durable checkpoint
-were verified while the next segment continued recording with zero drops.
-
-This is a point-in-time measurement, not a permanent forecast. The byte quota
-is the safety mechanism when traffic or payload sizes grow.
-
 ### Configuration
 
 ```dotenv
 RAW_ARCHIVE_ENABLED=0
-RAW_ARCHIVE_DIR=/home/coolhand/firehose-data/raw
+RAW_ARCHIVE_DIR=/var/lib/firehose/raw
 RAW_ARCHIVE_RETENTION_HOURS=24
 RAW_ARCHIVE_MAX_BYTES=2147483648
 RAW_ARCHIVE_MIN_FREE_BYTES=10737418240
@@ -104,78 +92,42 @@ Important fields: `enabled`, `connected`, `recording`, `pausedReason`,
 `sealedBytes`, `segmentCount`, `partialCount`, `eventsRecorded`,
 `eventsDropped`, `lastEventAt`, `lastSealedAt`, and `resumeCursor`.
 
-On drummer, inspect the path directly without printing post content:
+Inspect the configured archive path without printing post content:
 
 ```bash
-du -sh /home/coolhand/firehose-data/raw
-find /home/coolhand/firehose-data/raw -type f -name '*.manifest.json' -print
+du -sh /var/lib/firehose/raw
+find /var/lib/firehose/raw -type f -name '*.manifest.json' -print
 ```
 
 ## Off-host retention
 
-The recorder's local spool is copied hourly to Beast's mounted Galactus backup
-volume by `firehose-archive-backup.timer` on drummer. Beast's internal data
-volume is not used: the remote script fails closed unless Galactus is mounted
-and has at least 100 GiB free. Galactus had about 6.2 TiB free when the guard
-and integrity jobs were validated on 2026-09-03.
-
-Recovery note: Galactus became unmounted after the successful 2026-09-02
-19:04 UTC run, and the hourly service failed closed rather than falling back to
-Beast's internal disk. It was remounted on 2026-09-03 and the hourly job has
-remained healthy. At the 09:06 UTC readiness baseline, drummer held 80 sealed
-pairs (696,909,376 compressed bytes) and Galactus held 80 verified pairs. The
-targeted Firehose subtree on geepers held 49 verified pairs, but geepers was 96%
-used with about 37 GiB free. Broad Galactus mirroring is therefore suspended;
-its 100 GiB destination guard must remain in force until space is reclaimed or
-storage is added.
-
-Destination:
-
-```text
-/Volumes/Galactus/Data/Backups/Firehose/raw
-```
-
-Only sealed `.ndjson.zst` segments and their manifests are transferred. The
-job never copies `.partial` files or the mutable recorder checkpoint. Each new
-segment is checked against the manifest byte count and SHA-256 before a local
-`.verified` marker is written. Transfer is additive/idempotent; Galactus keeps
-30 days under this dedicated root.
-
-The Beast-side script is source-controlled at
-`deploy/beast/firehose-archive-backup.sh` and installed at
-`/Users/luke/bin/firehose-archive-backup.sh`. Its default `backup` mode performs
-the bounded hourly transfer. `audit` recomputes every destination checksum and
-compares a consistent source manifest inventory; `restore-drill` additionally
-copies the newest sealed pair to an isolated temporary directory, verifies it,
-and removes the temporary copy. Audit and restore modes never apply retention.
-The scheduler deliberately runs on always-on drummer because a newly-created
-Beast LaunchAgent was denied background access to the external volume by
-macOS. Inspect with:
+`deploy/firehose-archive-backup.sh` is a macOS backup-host example. It requires
+`ssh`, `rsync`, `plutil`, and `shasum`; the source host requires GNU `find`.
+Configure these variables on the backup host before running it:
 
 ```bash
-systemctl status firehose-archive-backup.timer
-systemctl status firehose-archive-backup.service
-systemctl status firehose-archive-integrity.timer
-systemctl status firehose-archive-restore-drill.timer
-journalctl -u firehose-archive-backup.service
+export FIREHOSE_BACKUP_SOURCE_HOST=source-host
+export FIREHOSE_BACKUP_SOURCE_DIR=/var/lib/firehose/raw
+export FIREHOSE_BACKUP_MOUNT=/Volumes/Backup
+export FIREHOSE_BACKUP_DEST_DIR=/Volumes/Backup/firehose/raw
+bash deploy/firehose-archive-backup.sh backup
 ```
 
-Beast's existing GitHub collector is separate. It runs nightly to Galactus and
-verifies its own promoted run. Galactus's later additive mirror to `geepers` is
-not currently a second durable copy: geepers was full on 2026-09-02. The mirror
-script was corrected to exit nonzero when any selected path fails; its tracked
-copy is `~/admin/bin/beast-mirror-to-geepers.sh`. No geepers data was removed
-in this change.
+Use a dedicated destination beneath the mount point. The script refuses an
+unmounted destination or less than 100 GiB of free space by default. Source
+paths must be absolute and contain only letters, digits, underscores, dots,
+hyphens, and slashes. Only sealed segments and manifests are copied; partials
+and the mutable checkpoint stay on the recorder host. Transfers are additive
+and each new pair is verified by byte count and SHA-256. Backup mode applies
+30-day retention within the dedicated destination.
 
-Do not put the spool under a broad backup root unless that backup explicitly
-excludes or budgets it; otherwise each local day can be multiplied across
-snapshots.
-
-Additional tiers should likewise ship **sealed files and their manifests only**.
-Immutable files make `rsync --ignore-existing` or object-storage upload simple.
-Delete local sealed segments only through the recorder's time/byte policy. The
-accessibility publisher is the only current Parquet projection; do not
-re-inflate the general firehose into row-per-post SQLite.
+`audit` rechecks destination checksums and source inventory. `restore-drill`
+also copies and verifies the newest sealed pair in a temporary directory.
+Neither mode applies retention. The archive units use the placeholder SSH alias
+`backup-host` and `/usr/local/bin/firehose-archive-backup.sh`; configure that
+remote command to supply the variables above before installing the units.
+Choose the source and backup hosts for the deployment and keep their inventory
+and SSH configuration outside the repository.
 
 ## Accessibility observatory
 
@@ -194,7 +146,7 @@ historical aggregate observations are not rewritten.
 
 Public export is allowlisted. It excludes post text, image bytes and URLs,
 CIDs, raw records, DIDs, and handles. Author IDs are keyed, month-scoped
-pseudonyms—not anonymous identifiers. A 5 GiB local cap pauses new row sampling
+pseudonyms, not anonymous identifiers. A 5 GiB local cap pauses new row sampling
 while aggregates continue. A separate 2 GiB Hugging Face repository ceiling
 stops new sample shards while local sampling, aggregate uploads, and deletion
 rewrites continue.
@@ -204,13 +156,13 @@ Install and verify without enabling timers:
 ```bash
 bash observatory/install-venv.sh
 observatory/.venv/bin/python -m unittest -v observatory/test_publisher.py
-install -d -m 0700 /home/coolhand/firehose-data/observatory
-install -m 0600 deploy/firehose-observatory.env.example /etc/dreamer/firehose-observatory.env
+install -d -m 0700 /var/lib/firehose/observatory
+install -m 0600 deploy/firehose-observatory.env.example /etc/firehose/firehose-observatory.env
 ```
 
-The `/etc/dreamer` install and systemd unit install require operator privileges.
-Hugging Face authentication comes from the existing drummer login; never put a
-token in the example environment file or a unit. Before enabling publication,
+The `/etc/firehose` install and systemd unit install require operator privileges.
+Configure Hugging Face authentication separately for the service account; keep
+credentials out of example environment files and units. Before enabling publication,
 run an ingest and a dry-run publish, inspect only aggregate/schematic output,
 and confirm the dataset account with a non-secret identity check.
 
@@ -227,7 +179,7 @@ firehose-observatory-readiness.timer
 
 The publisher runs at 03:15 UTC. The readiness verifier follows at 04:00 UTC
 and writes mode-0600 JSON reports beneath
-`/home/coolhand/firehose-data/observatory/readiness/`. It downloads every
+`/var/lib/firehose/observatory/readiness/`. It downloads every
 artifact from one immutable Hugging Face revision, requires exact agreement
 between the remote manifest and local `published_files` ledger, validates the
 latest complete month's Parquet schemas, counts, and checksums, compares stable
@@ -244,7 +196,7 @@ observatory/.venv/bin/python observatory/readiness.py --require-complete
 ```
 
 The archive integrity audit runs daily at 04:30 UTC. The sealed-segment restore
-drill runs Sundays at 05:00 UTC. Both execute the same installed Beast script
+drill runs Sundays at 05:00 UTC. Both execute the same configured backup-host command
 used by the hourly backup, so mount and free-space checks apply consistently.
 
 Rollback is independent of the dashboard: disable the observatory timers and
@@ -262,14 +214,14 @@ systemctl show firehose -p MainPID -p ActiveEnterTimestamp -p WorkingDirectory
 ss -lntp | grep ':5052'
 curl -sS http://127.0.0.1:5052/
 curl -sS https://dr.eamer.dev/bluesky/firehose/
-df -h /home/coolhand
-du -sh /home/coolhand/servers/firehose/firehose.db*
+df -h /var/lib/firehose
+du -sh /opt/firehose/firehose.db*
 ```
 
 Query counts without exposing post text:
 
 ```bash
-sqlite3 /home/coolhand/servers/firehose/firehose.db \
+sqlite3 /opt/firehose/firehose.db \
   "select 'posts', count(*) from posts union all select 'minutes', count(*) from statsMinute;"
 ```
 
@@ -282,9 +234,12 @@ The filtered SQLite research corpus is separate from the full raw archive.
 Controls are authenticated-admin or direct-loopback only:
 
 ```bash
-./scripts/start-collection.sh [window-name]
-./scripts/stop-collection.sh
+PORT=5052 ./scripts/start-collection.sh [window-name]
+PORT=5052 ./scripts/stop-collection.sh
 ```
+
+The helper scripts default to port 3000; set `PORT` to match the server.
+For statistics in a custom database, also set `DATABASE_URL` to its path.
 
 Collection filters currently retain likely-English, original, 10–500-word
 posts with bounded link/mention saturation. Pausing collection does not pause
@@ -310,9 +265,9 @@ post-build bundle patch. Before replacing production artifacts:
 5. Restart `firehose.service` and probe loopback/public HTTP, Socket.IO, tRPC
    history, archive status, and the public security boundary.
 
-The production runtime is pinned in `start.sh` to the Node installation whose
-ABI matches `better-sqlite3`. A different Node major can make the service fail
-before it binds its port.
+`start.sh` uses `NODE_BINARY` when set and otherwise uses `node` on `PATH`.
+Select the same Node major used to install `better-sqlite3`. A different Node
+major can make the service fail before it binds its port.
 
 ## Failure behavior
 
@@ -322,9 +277,7 @@ before it binds its port.
 - `pausedReason: minimum free disk floor reached`: free space is below the
   configured floor. Do not lower the floor casually. Both capacity pauses
   (this one and the quota pause) clear on their own within a minute of space
-  returning, as of PR #2. Before that, they lasted until a restart: the
-  archive was silent from Sept 27 to Nov 2, 2026 while drummer had recovered
-  to 21 GB free.
+  returning.
 - `pausedReason: writer error`: zstd or the filesystem failed. Preserve the
   `.partial` file, fix the cause, then restart after checking capacity.
 - `eventsDropped > 0`: raw archive completeness is not guaranteed for the
@@ -332,12 +285,9 @@ before it binds its port.
   the provider's lookback window.
 - No dashboard posts: check `connected`, `lastEventAt`, service logs, and the
   upstream Jetstream connection. Do not infer a database problem; the display
-  does not depend on raw rows. On Oct 14, 2026 at 16:30 UTC, both Jetstream
-  sockets went silent without closing and stayed `OPEN` until the Nov 2
-  restart, because the watchdog only checked socket state. Since PR #4, a
-  socket silent for a minute is replaced and logs `Watchdog restarting a silent
-  stream`. The per-minute `[Filtering] Stats` lines are the quickest sign the
-  main feed is alive.
+  does not depend on raw rows. A socket silent for a minute is replaced and
+  logs `Watchdog restarting a silent stream`. The per-minute `[Filtering] Stats`
+  lines help confirm that the main feed is alive.
 
 Use graceful systemd restarts. Do not remove SQLite WAL/SHM files or raw archive
 partials while the service is running.
