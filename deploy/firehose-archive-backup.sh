@@ -15,9 +15,34 @@ if [[ ! "$SOURCE_DIR" =~ ^/[A-Za-z0-9_./-]+$ ]] || [[ "$SOURCE_HOST" == -* ]]; t
   exit 2
 fi
 SOURCE_DIR="${SOURCE_DIR%/}/"
-DEST_MOUNT="${DEST_MOUNT%/}"
-DEST_DIR="${DEST_DIR%/}"
-if [[ -z "$DEST_MOUNT" || "$DEST_MOUNT" != /* || "$DEST_DIR" != "$DEST_MOUNT/"* || "$DEST_DIR" == *'/../'* || "$DEST_DIR" == */.. ]]; then
+
+# Resolve existing directories physically, including symlinks, without creating
+# anything. Missing destination components are allowed for the later mkdir.
+resolve_directory() (
+  local path="$1" resolved=/ component candidate
+  local -a components
+  [[ "$path" == /* && "$path" != *$'\n'* ]] || return 1
+  IFS=/ read -r -a components <<< "$path"
+  for component in "${components[@]}"; do
+    case "$component" in
+      ''|.) continue ;;
+      ..) resolved="${resolved%/*}"; resolved="${resolved:-/}" ;;
+      *)
+        candidate="${resolved%/}/$component"
+        if [[ -e "$candidate" || -L "$candidate" ]]; then
+          resolved=$(cd -P -- "$candidate" && pwd -P) || return 1
+        else
+          resolved="$candidate"
+        fi
+        ;;
+    esac
+  done
+  printf '%s\n' "$resolved"
+)
+
+if ! DEST_MOUNT=$(resolve_directory "$DEST_MOUNT") ||
+   ! DEST_DIR=$(resolve_directory "$DEST_DIR") ||
+   [[ "$DEST_MOUNT" == / || "$DEST_DIR" != "$DEST_MOUNT/"* ]]; then
   echo 'ERROR: destination must be beneath the backup mount' >&2
   exit 2
 fi

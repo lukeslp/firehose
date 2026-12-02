@@ -113,8 +113,10 @@ export FIREHOSE_BACKUP_DEST_DIR=/Volumes/Backup/firehose/raw
 bash deploy/firehose-archive-backup.sh backup
 ```
 
-Use a dedicated destination beneath the mount point. The script refuses an
-unmounted destination or less than 100 GiB of free space by default. Source
+Use a dedicated destination beneath the mount point. The script resolves both
+paths before checking containment, rejects the mount root and symlink escapes,
+and uses the resolved destination for all operations. It refuses an unmounted
+destination or less than 100 GiB of free space by default. Source
 paths must be absolute and contain only letters, digits, underscores, dots,
 hyphens, and slashes. Only sealed segments and manifests are copied; partials
 and the mutable checkpoint stay on the recorder host. Transfers are additive
