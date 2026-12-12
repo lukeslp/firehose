@@ -4,7 +4,7 @@ import { createServer } from "http";
 import net from "net";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { registerOAuthRoutes } from "./oauth";
-import { appRouter } from "../routers";
+import { getDb } from "../db";
 import { createContext } from "./context";
 import { serveStatic, setupVite } from "./vite";
 import { setupSocketIO } from "../socketio";
@@ -32,6 +32,10 @@ async function findAvailablePort(startPort: number = 3000): Promise<number> {
 }
 
 async function startServer() {
+  await getDb();
+  const firehose = getFirehoseService();
+  await firehose.initialize();
+  const { appRouter } = await import("../routers");
   const app = express();
   const server = createServer(app);
 
@@ -78,23 +82,34 @@ async function startServer() {
   // and emits 'profile' events that Socket.IO forwards to every client.
   const profileEnricher = getProfileEnricher();
   profileEnricher.start();
-  const rawArchive = getRawArchiveRecorder();
 
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  console.log(`Server running on http://${host}:${port}/`);
+  const rawArchive = getRawArchiveRecorder();
+  rawArchive.start();
+
+  let stopping = false;
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
     profileEnricher.stop();
-    await rawArchive.stop();
-    process.exit(0);
+    const results = await Promise.allSettled([firehose.shutdown(), rawArchive.stop()]);
+    for (const result of results) {
+      if (result.status === 'rejected') console.error('[Server] Shutdown failed:', result.reason);
+    }
+    process.exit(results.some(result => result.status === 'rejected') ? 1 : 0);
   };
   process.on('SIGTERM', () => void shutdown());
   process.on('SIGINT', () => void shutdown());
-
-  server.listen(port, host, () => {
-    console.log(`Server running on http://${host}:${port}/`);
-    rawArchive.start();
-
-    // Firehose auto-starts in its constructor - no manual start needed
-    console.log('[Server] Firehose will auto-start on service initialization');
-  });
 }
 
-startServer().catch(console.error);
+startServer().catch(error => {
+  console.error('[Server] Startup failed:', error);
+  process.exit(1);
+});

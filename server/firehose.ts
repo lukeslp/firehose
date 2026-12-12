@@ -10,6 +10,7 @@ import {
   updateHashtagStats,
   getGlobalStats,
   getMinuteTimeline,
+  getMinuteBucket,
   upsertMinuteBucket,
   upsertMinuteBucketsByLanguage,
   upsertMinuteBucketsByContentType,
@@ -114,6 +115,7 @@ export class FirehoseService extends EventEmitter {
   private minuteByContentType = new Map<MinuteContentType, number>();
   private minuteByLabel = new Map<string, number>();
   private minuteAccessibility: AccessibilityCounts = emptyAccessibilityCounts();
+  private autoStartTimer: NodeJS.Timeout | null = null;
   private minuteFlushTimer: NodeJS.Timeout | null = null;
   private globalFlushTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
@@ -124,23 +126,41 @@ export class FirehoseService extends EventEmitter {
   private static readonly GLOBAL_FLUSH_INTERVAL_MS = 30_000;
   private static readonly MINUTE_RETENTION_HOURS = 48;
 
-  constructor() {
-    super();
-    this.loadGlobalStats();
-    this.loadRecentRate();
+  public async initialize() {
+    await Promise.all([this.loadGlobalStats(), this.loadRecentRate(), this.loadMinuteBucket()]);
     this.loadCollectionState(); // Restore collection state from disk
     this.startMinuteFlushLoop();
     this.startGlobalFlushLoop();
     this.startWatchdog();
 
     // Auto-start the firehose - it should always run
-    // Small delay to ensure stats are loaded first
-    setTimeout(() => {
+    this.autoStartTimer = setTimeout(() => {
       if (!this.running) {
         console.log('[Firehose] Auto-starting on initialization...');
         this.start();
       }
     }, 1000);
+  }
+
+  public async shutdown() {
+    if (this.autoStartTimer) clearTimeout(this.autoStartTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    if (this.minuteFlushTimer) clearInterval(this.minuteFlushTimer);
+    if (this.globalFlushTimer) clearInterval(this.globalFlushTimer);
+    this.stop();
+    await Promise.all([this.flushMinuteBucket(), this.flushGlobalStats()]);
+  }
+
+  private async loadMinuteBucket() {
+    const bucket = await getMinuteBucket(new Date(this.currentMinuteTs));
+    if (!bucket) return;
+    // Restored counts include the part of this minute before the restart.
+    this.currentMinuteObservedAt = this.currentMinuteTs;
+    this.minuteCounts = bucket.counts;
+    this.minuteByLanguage = bucket.languages;
+    this.minuteByContentType = bucket.contentTypes;
+    this.minuteByLabel = bucket.labels;
+    this.minuteAccessibility = bucket.accessibility;
   }
 
   private async loadRecentRate() {
@@ -365,11 +385,17 @@ export class FirehoseService extends EventEmitter {
     return;
   }
 
+  private pruneRateWindow(now: number) {
+    this.lastMinuteCheck = now;
+    let expired = 0;
+    while (expired < this.postsLastMinute.length && now - this.postsLastMinute[expired] >= 60_000) expired++;
+    if (expired) this.postsLastMinute.splice(0, expired);
+  }
+
   public getStats(): FirehoseStats {
     const now = Date.now();
 
-    // Calculate posts per minute - filter timestamps within last 60 seconds
-    this.postsLastMinute = this.postsLastMinute.filter(timestamp => now - timestamp < 60000);
+    this.pruneRateWindow(now);
 
     // Report an actual rolling count. During the first minute after a restart,
     // blend the last completed persisted bucket with the live partial minute so
@@ -419,13 +445,13 @@ export class FirehoseService extends EventEmitter {
       });
 
       ws.on('message', (data: Buffer) => {
+        if (this.ws !== ws) return;
         this.lastActivityAt = Date.now();
         this.handleMessage(data);
       });
 
       ws.on('error', (error) => {
         console.error('[Firehose] WebSocket error:', error.message);
-        this.emit('error', error);
       });
 
       ws.on('close', () => {
@@ -476,7 +502,7 @@ export class FirehoseService extends EventEmitter {
       }
 
       const record = message.commit?.record;
-      if (!record || !record.text) {
+      if (typeof record?.text !== 'string') {
         return;
       }
 
@@ -489,7 +515,7 @@ export class FirehoseService extends EventEmitter {
       const features = extractFeatures(text, record);
       // The bundled AFINN lexicon is English. Do not manufacture sentiment
       // labels for other languages; they still pass through the full stream.
-      const sentimentAnalyzed = isEnglishLanguage(features.language);
+      const sentimentAnalyzed = text.trim().length > 0 && isEnglishLanguage(features.language);
       const sentimentResult = sentimentAnalyzed
         ? analyzeSentiment(text)
         : { score: 0, comparative: 0, classification: 'neutral' as const, positive: [], negative: [] };
@@ -528,8 +554,10 @@ export class FirehoseService extends EventEmitter {
       // ALWAYS update statistics and emit for UI (even if not saving to database)
       this.totalProcessed++;
       if (sentimentAnalyzed) this.sentimentCounts[sentimentResult.classification]++;
-      this.postsLastMinute.push(Date.now());
-      this.lastPostAt = new Date();
+      const now = Date.now();
+      if (now - this.lastMinuteCheck >= 1000) this.pruneRateWindow(now);
+      this.postsLastMinute.push(now);
+      this.lastPostAt = new Date(now);
 
       const contentTypes: MinuteContentType[] = [];
       if (post.hasImages) contentTypes.push('image');

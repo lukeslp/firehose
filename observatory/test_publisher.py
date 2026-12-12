@@ -36,6 +36,10 @@ def write_segment(root: pathlib.Path, name: str, events: list[dict], *, corrupt:
     (root / f"{name}.manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
 
+def correction_boundary() -> dict:
+    return {"kind": "identity", "time_us": "1788566400000000", "did": "did:plc:author"}
+
+
 class PublisherTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
@@ -147,13 +151,65 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM published_samples").fetchone()[0], 0)
             self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 3)
             with mock.patch.object(publisher, "utc_now", return_value=on_september_five):
-                observatory.finalize_samples()
+                observatory.publish(dry_run=True)
+                self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 3)
+                write_segment(self.raw, "later", [correction_boundary()])
+                observatory.ingest()
             rows = observatory.conn.execute("SELECT sampling_weight FROM published_samples").fetchall()
             self.assertEqual(len(rows), 3)
             self.assertEqual({row[0] for row in rows}, {1.0})
             self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 0)
         finally:
             observatory.close()
+
+    def test_publish_waits_for_successful_ingest_past_a_corrupt_segment(self) -> None:
+        write_segment(self.raw, "a", [create_event("1788307200000000", "one", "Description")])
+        observatory = self.open()
+        self.addCleanup(observatory.close)
+        with mock.patch.object(publisher, "utc_now", return_value=datetime(2026, 9, 5, tzinfo=UTC)):
+            observatory.ingest()
+            write_segment(self.raw, "b", [correction_boundary()])
+            delete = {"kind": "commit", "time_us": "1788566400000001", "did": "did:plc:author",
+                      "commit": {"collection": "app.bsky.feed.post", "operation": "delete", "rkey": "one"}}
+            write_segment(self.raw, "c", [delete], corrupt=True)
+            with self.assertRaises(publisher.SegmentError):
+                observatory.ingest()
+            observatory.publish(dry_run=True)
+            self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 1)
+            self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM published_samples").fetchone()[0], 0)
+            for path in self.raw.glob("c.*"):
+                path.unlink()
+            observatory.ingest()
+            self.assertFalse(observatory.finalize_samples())
+            self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 1)
+            write_segment(self.raw, "c", [delete])
+            observatory.ingest()
+            self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0], 0)
+            self.assertEqual(observatory.conn.execute("SELECT COUNT(*) FROM published_samples").fetchone()[0], 0)
+
+    def test_deletion_rewrite_withholds_locally_finalized_rows(self) -> None:
+        write_segment(self.raw, "a", [
+            create_event("1788307200000000", "one", "Remove"),
+            create_event("1788307201000000", "two", "Keep"),
+            create_event("1788393600000000", "three", "Pending"),
+            correction_boundary(),
+        ])
+        observatory = self.open()
+        self.addCleanup(observatory.close)
+        released = datetime(2026, 9, 5, tzinfo=UTC)
+        with mock.patch.object(publisher, "utc_now", return_value=released):
+            observatory.ingest()
+        write_segment(self.raw, "b", [
+            {"kind": "commit", "time_us": "1788566400000001", "did": "did:plc:author",
+             "commit": {"collection": "app.bsky.feed.post", "operation": "delete", "rkey": "one"}},
+            {**correction_boundary(), "time_us": "1788652800000000"},
+        ])
+        with mock.patch.object(publisher, "utc_now", return_value=datetime(2026, 9, 6, tzinfo=UTC)):
+            observatory.ingest()
+            rows = observatory._parquet_rows("description_sample", "2026-09")
+            self.assertEqual({row["alt_text"] for row in rows}, {"Keep", "Pending"})
+            rows = observatory._parquet_rows("description_sample", "2026-09", released.isoformat())
+            self.assertEqual([row["alt_text"] for row in rows], ["Keep"])
 
     def test_local_state_cap_pauses_rows_but_keeps_aggregates(self) -> None:
         write_segment(self.raw, "events", [create_event("1788307200000000", "one", "Description")])
@@ -175,7 +231,7 @@ class PublisherTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("pyarrow"), "PyArrow is installed only in the publisher environment")
     def test_parquet_schema_is_stable_and_export_is_allowlisted(self) -> None:
-        write_segment(self.raw, "events", [create_event("1788307200000000", "one", "Description")])
+        write_segment(self.raw, "events", [create_event("1788307200000000", "one", "Description"), correction_boundary()])
         observatory = self.open()
         try:
             with mock.patch.object(publisher, "utc_now", return_value=datetime(2026, 9, 5, tzinfo=UTC)):
@@ -208,7 +264,7 @@ class PublisherTests(unittest.TestCase):
                 self.commits.append(operations)
 
         event = create_event("1788307200000000", "one", "Description")
-        write_segment(self.raw, "a", [event])
+        write_segment(self.raw, "a", [event, correction_boundary()])
         observatory = self.open()
         api = FakeApi()
         fixed_now = datetime(2026, 9, 5, tzinfo=UTC)
@@ -230,9 +286,13 @@ class PublisherTests(unittest.TestCase):
             self.assertEqual(status["aggregateFreshnessAt"], fixed_now.isoformat())
 
             delete = {"kind": "commit", "time_us": "1788307201000000", "did": "did:plc:author", "commit": {"collection": "app.bsky.feed.post", "operation": "delete", "rkey": "one"}}
-            write_segment(self.raw, "b", [delete])
-            with mock.patch.object(publisher, "utc_now", return_value=fixed_now):
+            write_segment(self.raw, "b", [delete, create_event("1788393600000000", "two", "Pending"),
+                                          {**correction_boundary(), "time_us": "1788652800000000"}])
+            with mock.patch.object(publisher, "utc_now", return_value=datetime(2026, 9, 6, tzinfo=UTC)):
                 observatory.ingest()
+                write_segment(self.raw, "c", [correction_boundary()], corrupt=True)
+                with self.assertRaises(publisher.SegmentError):
+                    observatory.ingest()
                 with mock.patch("huggingface_hub.HfApi", return_value=api):
                     replaced = observatory.publish()
             self.assertTrue(replaced["committed"])

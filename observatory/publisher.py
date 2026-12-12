@@ -324,7 +324,9 @@ class Observatory:
         for manifest_path in sorted(self.config.raw_dir.rglob("*.manifest.json")):
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as error:
+                if not isinstance(manifest, dict):
+                    raise ValueError("expected a manifest object")
+            except (OSError, ValueError) as error:
                 raise SegmentError(f"Unreadable manifest {manifest_path.name}: {error}") from error
             segment_path = manifest_path.with_name(manifest_path.name.replace(".manifest.json", ".ndjson.zst"))
             result.append((segment_path, manifest, manifest_path))
@@ -368,6 +370,9 @@ class Observatory:
 
     def ingest(self) -> dict[str, int]:
         result = {"processed": 0, "legacy": 0, "events": 0, "duplicates": 0}
+        # A failed pass must not look like a completed checkpoint to standalone publish.
+        self._set_meta("ingest_complete", "0")
+        self.conn.commit()
         for segment, manifest, _manifest_path in self._manifest_segments():
             relative = str(segment.relative_to(self.config.raw_dir))
             checksum = str(manifest.get("sha256", ""))
@@ -381,8 +386,8 @@ class Observatory:
                 self.conn.commit()
                 result["legacy"] += 1
                 continue
-            self._verify_segment(segment, manifest)
             try:
+                self._verify_segment(segment, manifest)
                 self.conn.execute("BEGIN IMMEDIATE")
                 for event in self._events(segment):
                     fingerprint = event_fingerprint(event)
@@ -393,16 +398,22 @@ class Observatory:
                     result["events"] += 1
                     self._apply_event(event, fingerprint)
                 self.conn.execute("INSERT OR REPLACE INTO segments(path, sha256, last_cursor, processed_at, outcome) VALUES(?, ?, ?, ?, 'processed')", (relative, checksum, manifest.get("lastCursor"), utc_now().isoformat()))
+                self.conn.execute("DELETE FROM meta WHERE key = ?", (f"failed_segment:{relative}",))
                 self.conn.execute("DELETE FROM fingerprints WHERE seen_at < ?", (int(self.config.now()) - FINGERPRINT_RETENTION_SECONDS,))
                 self.conn.commit()
                 result["processed"] += 1
             except Exception:
                 self.conn.rollback()
+                # Retention may remove a failed segment before the next retry.
+                self._set_meta(f"failed_segment:{relative}", "1")
+                self.conn.commit()
                 raise
-        self.finalize_samples()
+        if not self.conn.execute("SELECT 1 FROM meta WHERE key GLOB 'failed_segment:*'").fetchone():
+            self._set_meta("ingest_complete", "1")
         if result["processed"]:
             self._set_meta("last_ingest_at", utc_now().isoformat())
-            self.conn.commit()
+        self.conn.commit()
+        self.finalize_samples()
         self.write_snapshot()
         return result
 
@@ -528,11 +539,36 @@ class Observatory:
     def _mark_rewrite(self, month: str, reason: str) -> None:
         self.conn.execute("INSERT INTO rewrites(month, reason, marked_at) VALUES(?, ?, ?) ON CONFLICT(month) DO UPDATE SET reason = excluded.reason, marked_at = excluded.marked_at", (month, reason, utc_now().isoformat()))
 
-    def finalize_samples(self) -> None:
+    def _sample_ingest_ready(self, today: dt.date) -> bool:
+        if self._meta("ingest_complete") != "1":
+            return False
+        # Require a verified v2 cursor through midnight after the correction
+        # days, and no newer sealed files waiting for the next ingest timer.
+        boundary = int(dt.datetime.combine(today, dt.time(), dt.UTC).timestamp()) * 1_000_000
+        latest = 0
+        try:
+            for segment, manifest, _ in self._manifest_segments():
+                if int(manifest.get("formatVersion", 0)) < 2:
+                    continue
+                row = self.conn.execute(
+                    "SELECT last_cursor FROM segments WHERE path = ? AND sha256 = ? AND outcome = 'processed'",
+                    (str(segment.relative_to(self.config.raw_dir)), manifest.get("sha256")),
+                ).fetchone()
+                if not row:
+                    return False
+                latest = max(latest, int(row["last_cursor"]))
+        except (OSError, SegmentError, ValueError, TypeError):
+            return False
+        return latest >= boundary
+
+    def finalize_samples(self) -> bool:
+        today = utc_now().date()
+        if not self._sample_ingest_ready(today):
+            return False
         # A UTC date is safe only after two complete correction days have
         # elapsed. On Sep 5, Sep 2 is the newest eligible date; using Sep 3
         # here could publish a late-Sep-3 description after barely 24 hours.
-        cutoff = (utc_now().date() - dt.timedelta(days=3)).isoformat()
+        cutoff = (today - dt.timedelta(days=3)).isoformat()
         dates = [row[0] for row in self.conn.execute("SELECT DISTINCT date FROM candidates WHERE date <= ? ORDER BY date", (cutoff,))]
         for date in dates:
             if self.conn.execute("SELECT 1 FROM finalized_dates WHERE date = ?", (date,)).fetchone():
@@ -557,6 +593,7 @@ class Observatory:
             self.conn.execute("DELETE FROM candidates WHERE date = ?", (date,))
             self.conn.execute("INSERT INTO finalized_dates(date, finalized_at) VALUES(?, ?)", (date, utc_now().isoformat()))
         self.conn.commit()
+        return True
 
     def _coverage(self, date: str, observed_minutes: int) -> str:
         today = utc_now().date().isoformat()
@@ -706,14 +743,18 @@ examples.
             "docs/LOADING.md": """# Loading\n\n```python\nfrom datasets import load_dataset\ndaily = load_dataset('lukeslp/bluesky-alt-text-observatory', 'daily_metrics')\nsample = load_dataset('lukeslp/bluesky-alt-text-observatory', 'description_sample')\n```\n\nUse the default `daily_metrics` configuration for aggregate trends. Description rows have an additional 48-hour publication delay and must be treated as samples, not a census.\n""",
         }
 
-    def _parquet_rows(self, config: str, month: str) -> list[dict[str, Any]]:
+    def _parquet_rows(self, config: str, month: str, released_by: str | None = None) -> list[dict[str, Any]]:
         if config == "daily_metrics":
             return [row for row in self._daily_rows() if row["date"].startswith(month) and row["coverage_state"] == "complete"]
         if config == "daily_language_metrics":
             valid_dates = {row["date"] for row in self._daily_rows() if row["date"].startswith(month) and row["coverage_state"] == "complete"}
             return [row for row in self._language_rows() if row["date"] in valid_dates]
         rows = []
-        for item in self.conn.execute("SELECT * FROM published_samples WHERE month = ? AND deleted = 0 ORDER BY sample_pseudonym", (month,)):
+        for item in self.conn.execute("""
+            SELECT * FROM published_samples WHERE month = ? AND deleted = 0
+            AND (? IS NULL OR date IN (SELECT date FROM finalized_dates WHERE finalized_at <= ?))
+            ORDER BY sample_pseudonym
+        """, (month, released_by, released_by)):
             row = dict(item)
             row.pop("deleted", None)
             row["declared_languages"] = json.loads(row["declared_languages"])
@@ -773,7 +814,12 @@ examples.
     @staticmethod
     def _current_sample_bins(conn: sqlite3.Connection) -> dict[str, int]:
         result = {f"len_{label}": 0 for _, _, label in LENGTH_BINS}
-        for row in conn.execute("SELECT alt_characters FROM published_samples WHERE deleted = 0"):
+        for row in conn.execute("""
+            SELECT alt_characters FROM published_samples AS s
+            JOIN finalized_dates AS f ON f.date = s.date
+            JOIN published_files AS p ON p.path = 'data/description_sample/' || s.month || '.parquet'
+            WHERE s.deleted = 0 AND f.finalized_at <= p.published_at
+        """):
             label = length_bin(int(row[0]))
             if label:
                 result[f"len_{label}"] += 1
@@ -789,7 +835,7 @@ examples.
 
     def publish(self, dry_run: bool = False) -> dict[str, Any]:
         """Upload changed monthly shards only; a no-op creates no HF commit."""
-        self.finalize_samples()
+        release_samples = self.finalize_samples()
         snapshot = self.write_snapshot()
         if dry_run:
             return {"dryRun": True, "snapshot": str(snapshot)}
@@ -806,9 +852,16 @@ examples.
         try:
             for month in months:
                 for config in ("daily_metrics", "daily_language_metrics", "description_sample"):
-                    rows = self._parquet_rows(config, month)
                     path_in_repo = f"data/{config}/{month}.parquet"
-                    previous = self.conn.execute("SELECT sha256 FROM published_files WHERE path = ?", (path_in_repo,)).fetchone()
+                    previous = self.conn.execute("SELECT sha256, published_at FROM published_files WHERE path = ?", (path_in_repo,)).fetchone()
+                    released_by = None
+                    if config == "description_sample" and not release_samples:
+                        if not previous or not self.conn.execute("SELECT 1 FROM rewrites WHERE month = ?", (month,)).fetchone():
+                            continue
+                        # Keep the previous release boundary across repeated deletion-only
+                        # rewrites, including months with finalized but unshipped rows.
+                        released_by = previous["published_at"]
+                    rows = self._parquet_rows(config, month, released_by)
                     if not rows:
                         if previous:
                             operations.append(CommitOperationDelete(path_in_repo=path_in_repo))
@@ -833,7 +886,7 @@ examples.
                         continue
                     operations.append(CommitOperationAdd(path_in_repo=path_in_repo, path_or_fileobj=str(destination)))
                     manifest_files.append({"path": path_in_repo, "rows": row_count, "sha256": checksum})
-                    self.conn.execute("INSERT INTO published_files(path, sha256, row_count, published_at) VALUES(?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256, row_count=excluded.row_count, published_at=excluded.published_at", (path_in_repo, checksum, row_count, utc_now().isoformat()))
+                    self.conn.execute("INSERT INTO published_files(path, sha256, row_count, published_at) VALUES(?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET sha256=excluded.sha256, row_count=excluded.row_count, published_at=excluded.published_at", (path_in_repo, checksum, row_count, released_by or utc_now().isoformat()))
                     remote_size = remote_size - replacement_bytes + destination.stat().st_size
             docs = {"README.md": self._dataset_card(), **self._docs()}
             aggregate_changed = any(item["path"].startswith("data/daily_") for item in manifest_files)
@@ -875,7 +928,8 @@ examples.
                     self.conn.rollback()
                 return {"committed": False, "reason": "no changes"}
             api.create_commit(self.config.repo_id, repo_type="dataset", operations=operations, commit_message="Update accessibility observatory shards")
-            self.conn.execute("DELETE FROM rewrites")
+            if release_samples:
+                self.conn.execute("DELETE FROM rewrites")
             if aggregate_changed:
                 self._set_meta("aggregate_published_at", commit_timestamp)
             if sample_changed:

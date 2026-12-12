@@ -32,6 +32,11 @@ pnpm dev
 
 Open `http://localhost:3000/`. The firehose starts automatically.
 
+With `DATABASE_URL` set, startup applies the checked-in migrations to fresh
+and Drizzle-managed databases before starting the stream. Keep `drizzle/`
+in the working directory. To initialize a fresh database separately, run
+`DATABASE_URL=./firehose.db pnpm exec drizzle-kit migrate` from the project root.
+
 <img width="2616" height="1410" alt="Bluesky Firehose dashboard showing the sentiment timeline, post feed, and stream statistics." src="https://github.com/user-attachments/assets/bb32286f-ce01-4066-ba8b-51408ece0d1e" />
 
 ## Stack

@@ -113,21 +113,15 @@ find /home/coolhand/firehose-data/raw -type f -name '*.manifest.json' -print
 
 ## Off-host retention
 
-The recorder's local spool is copied hourly to Beast's mounted Galactus backup
-volume by `firehose-archive-backup.timer` on drummer. Beast's internal data
-volume is not used: the remote script fails closed unless Galactus is mounted
-and has at least 100 GiB free. Galactus had about 6.2 TiB free when the guard
-and integrity jobs were validated on 2026-09-03.
+The three archive units on drummer target Galactus on `napoleon`. The
+2026-12-11 review reported all three timers disabled. The checked-in units
+alone provide no off-host coverage. The remote script refuses to use the
+internal disk if the volume is absent and requires at least 100 GiB free.
 
-Recovery note: Galactus became unmounted after the successful 2026-09-02
-19:04 UTC run, and the hourly service failed closed rather than falling back to
-Beast's internal disk. It was remounted on 2026-09-03 and the hourly job has
-remained healthy. At the 09:06 UTC readiness baseline, drummer held 80 sealed
-pairs (696,909,376 compressed bytes) and Galactus held 80 verified pairs. The
-targeted Firehose subtree on geepers held 49 verified pairs, but geepers was 96%
-used with about 37 GiB free. Broad Galactus mirroring is therefore suspended;
-its 100 GiB destination guard must remain in force until space is reclaimed or
-storage is added.
+The September 2026 checks predate the host change. After the volume was
+remounted on September 3, the 09:06 UTC baseline showed 80 sealed pairs on
+drummer and 80 verified pairs on Galactus. Broad mirroring to geepers was
+suspended due to low space. Keep its 100 GiB destination guard in force.
 
 Destination:
 
@@ -141,24 +135,40 @@ segment is checked against the manifest byte count and SHA-256 before a local
 `.verified` marker is written. Transfer is additive/idempotent; Galactus keeps
 30 days under this dedicated root.
 
-The Beast-side script is source-controlled at
-`deploy/beast/firehose-archive-backup.sh` and installed at
-`/Users/luke/bin/firehose-archive-backup.sh`. Its default `backup` mode performs
+From a checkout on napoleon, install the script from its existing source path
+and verify that the volume is mounted and the source is reachable.
+
+```bash
+mount | grep ' on /Volumes/Galactus '
+df -h /Volumes/Galactus
+ssh -o BatchMode=yes drummer test -d /home/coolhand/firehose-data/raw
+install -d /Users/luke/bin
+install -m 0700 deploy/beast/firehose-archive-backup.sh /Users/luke/bin/firehose-archive-backup.sh
+```
+
+The default `backup` mode performs
 the bounded hourly transfer. `audit` recomputes every destination checksum and
 compares a consistent source manifest inventory; `restore-drill` additionally
 copies the newest sealed pair to an isolated temporary directory, verifies it,
 and removes the temporary copy. Audit and restore modes never apply retention.
-The scheduler deliberately runs on always-on drummer because a newly-created
-Beast LaunchAgent was denied background access to the external volume by
-macOS. Inspect with:
+Keep scheduling on drummer. Verify that the `napoleon` SSH alias for
+`coolhand` reaches the account with volume access. Save the installed units
+before replacing them. From the drummer checkout, with operator privileges,
+install and test the three jobs in order while the timers remain disabled.
 
 ```bash
-systemctl status firehose-archive-backup.timer
-systemctl status firehose-archive-backup.service
-systemctl status firehose-archive-integrity.timer
-systemctl status firehose-archive-restore-drill.timer
-journalctl -u firehose-archive-backup.service
+install -m 0644 deploy/firehose-archive-*.service deploy/firehose-archive-*.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl start firehose-archive-backup.service
+systemctl start firehose-archive-integrity.service
+systemctl start firehose-archive-restore-drill.service
+journalctl -u firehose-archive-backup.service -u firehose-archive-integrity.service -u firehose-archive-restore-drill.service --since today
 ```
+
+Confirm successful transfer, a nonzero inventory with all source pairs verified
+and a passing restore drill before enabling any timer. Check
+`~/Library/Logs/firehose-archive-backup.log` on napoleon. To roll back, keep
+the timers disabled, restore the saved units and reload systemd.
 
 Beast's existing GitHub collector is separate. It runs nightly to Galactus and
 verifies its own promoted run. Galactus's later additive mirror to `geepers` is
@@ -191,6 +201,11 @@ day. After two complete correction days have elapsed, it promotes at most 2,000
 descriptions per day and discards the rest. Post-deletion and inactive-account
 markers remove matching sample rows and trigger a monthly shard replacement;
 historical aggregate observations are not rewritten.
+
+New samples require a successful ingest with a v2 cursor through the current
+UTC midnight and no pending sealed manifests. A failed segment must be
+restored and ingested even if it has aged out of the local spool. Until then,
+publication can still remove descriptions from previously released shards.
 
 Public export is allowlisted. It excludes post text, image bytes and URLs,
 CIDs, raw records, DIDs, and handles. Author IDs are keyed, month-scoped
@@ -243,8 +258,8 @@ observatory/.venv/bin/python observatory/readiness.py
 observatory/.venv/bin/python observatory/readiness.py --require-complete
 ```
 
-The archive integrity audit runs daily at 04:30 UTC. The sealed-segment restore
-drill runs Sundays at 05:00 UTC. Both execute the same installed Beast script
+When enabled, the archive integrity audit runs daily at 04:30 UTC and the
+restore drill runs Sundays at 05:00 UTC. Both execute the same napoleon script
 used by the hourly backup, so mount and free-space checks apply consistently.
 
 Rollback is independent of the dashboard: disable the observatory timers and
@@ -328,8 +343,9 @@ before it binds its port.
 - `pausedReason: writer error`: zstd or the filesystem failed. Preserve the
   `.partial` file, fix the cause, then restart after checking capacity.
 - `eventsDropped > 0`: raw archive completeness is not guaranteed for the
-  current run. Jetstream cursor replay may recover recent gaps if still inside
-  the provider's lookback window.
+  current run. After a capacity pause the recorder reconnects from the last
+  sealed cursor. Check the service journal for `[RawArchive] Coverage gap`
+  if no checkpoint was available or replay skipped the first missed cursor.
 - No dashboard posts: check `connected`, `lastEventAt`, service logs, and the
   upstream Jetstream connection. Do not infer a database problem; the display
   does not depend on raw rows. On Oct 14, 2026 at 16:30 UTC, both Jetstream

@@ -12,7 +12,10 @@ healthy cloud login is never mistaken for a verified backup.
 | Working archive | Bounded sealed archive-format-v2 event segments and manifests | drummer local spool | Keep the recorder's 24-hour / 2 GiB envelope. Partial files and the mutable checkpoint never leave this tier. |
 | Recovery | Immutable sealed pairs and verification evidence | Galactus; targeted geepers copy; one future encrypted cloud target | Transfer additively, verify SHA-256 and byte counts, enforce destination headroom, and prove restoration periodically. |
 
-Galactus is the active recovery copy. Geepers is not a dependable broad backup
+Galactus on napoleon is the recovery target. The December 11, 2026 review
+reported the drummer archive timers disabled. Verify a fresh backup, audit
+and restore drill before relying on this copy (see [operations](../OPERATIONS.md#off-host-retention)).
+Geepers is not a dependable broad backup
 while its filesystem remains 96% used: only the already-targeted Firehose copy
 may remain, and broad Galactus mirroring stays suspended behind the 100 GiB
 minimum-free-space guard.

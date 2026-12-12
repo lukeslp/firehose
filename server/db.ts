@@ -1,6 +1,7 @@
 import { eq, desc, and, gte, like, lt, or, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import Database from "better-sqlite3";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import {
   InsertUser,
   users,
@@ -21,7 +22,7 @@ import {
   InsertSession
 } from "../drizzle/schema";
 import { ENV } from './_core/env';
-import type { AccessibilityCounts, AccessibilityPoint } from '../shared/accessibility';
+import { emptyAccessibilityCounts, type AccessibilityCounts, type AccessibilityPoint } from '../shared/accessibility';
 
 let _db: ReturnType<typeof drizzle> | null = null;
 let _sqlite: Database.Database | null = null;
@@ -41,6 +42,13 @@ export async function getDb() {
       _sqlite.pragma('synchronous = NORMAL');
       _sqlite.pragma('cache_size = -64000'); // 64MB cache
       _sqlite.pragma('temp_store = MEMORY');
+      const db = drizzle(_sqlite);
+      // Legacy installations may have a populated schema without a migration ledger.
+      const hasTable = _sqlite.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+      const managed = hasTable.get('__drizzle_migrations') && _sqlite.prepare('SELECT 1 FROM __drizzle_migrations LIMIT 1').get();
+      if (!hasTable.get('statsGlobal') || managed) {
+        migrate(db, { migrationsFolder: './drizzle' });
+      }
       _sqlite.exec(`
         CREATE TABLE IF NOT EXISTS statsMinute (
           minuteTimestamp INTEGER PRIMARY KEY NOT NULL,
@@ -82,12 +90,16 @@ export async function getDb() {
       `);
       console.log("[Database] WAL mode enabled for high-throughput writes");
 
-      _db = drizzle(_sqlite);
+      _db = db;
       console.log("[Database] Connected successfully");
     } catch (error) {
       console.warn("[Database] Failed to connect:", error);
       _db = null;
+      // Preserve the live-only fallback when SQLite could not be opened.
+      if (!_sqlite) return null;
+      _sqlite.close();
       _sqlite = null;
+      throw error;
     }
   }
   return _db;
@@ -287,6 +299,29 @@ export async function getRecentHourlyStats(hours: number = 24) {
 }
 
 // === Minute history for the live dashboard ===
+
+export async function getMinuteBucket(minute: Date) {
+  const db = await getDb();
+  if (!db) return null;
+
+  const counts = (row: typeof statsMinute.$inferSelect): MinuteSentimentCounts => ({
+    total: row.postsCount, positive: row.positiveCount, neutral: row.neutralCount, negative: row.negativeCount,
+  });
+  const total = db.select().from(statsMinute).where(eq(statsMinute.minuteTimestamp, minute)).get();
+  if (!total) return null;
+  const languages = db.select().from(statsMinuteLanguage).where(eq(statsMinuteLanguage.minuteTimestamp, minute)).all();
+  const contentTypes = db.select().from(statsMinuteContentType).where(eq(statsMinuteContentType.minuteTimestamp, minute)).all();
+  const labels = db.select().from(statsMinuteLabel).where(eq(statsMinuteLabel.minuteTimestamp, minute)).all();
+  const { minuteTimestamp: _, ...accessibility } = db.select().from(statsMinuteAccessibility)
+    .where(eq(statsMinuteAccessibility.minuteTimestamp, minute)).get() ?? { minuteTimestamp: minute, ...emptyAccessibilityCounts() };
+  return {
+    counts: counts(total),
+    languages: new Map(languages.map(row => [row.language, counts(row)] as const)),
+    contentTypes: new Map(contentTypes.map(row => [row.contentType, row.postsCount] as const)),
+    labels: new Map(labels.map(row => [row.label, row.postsCount] as const)),
+    accessibility,
+  };
+}
 
 export async function upsertMinuteBucket(minuteTimestamp: Date, counts: MinuteSentimentCounts) {
   const db = await getDb();
