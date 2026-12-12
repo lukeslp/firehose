@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { archiveEventDetails, RawArchiveRecorder, RawArchiveWriter } from './rawArchive';
 
@@ -156,6 +156,57 @@ describe('RawArchiveWriter', () => {
 });
 
 describe('RawArchiveRecorder', () => {
+  it('disables the recorder when the configured directory is inaccessible', async () => {
+    const file = path.join(temporaryRoot(), 'file');
+    fs.writeFileSync(file, '');
+    vi.stubEnv('RAW_ARCHIVE_ENABLED', '1');
+    vi.stubEnv('RAW_ARCHIVE_DIR', file);
+    try {
+      const recorder = new RawArchiveRecorder();
+      recorder.start();
+      expect(recorder.status()).toMatchObject({
+        enabled: false, recording: false, connected: false, pausedReason: 'archive initialization failed',
+      });
+      await recorder.stop();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reconnects from the sealed cursor and accepts dropped events after rotation hits capacity', async () => {
+    const root = temporaryRoot();
+    const writer = new RawArchiveWriter({
+      enabled: true, rootDir: root, minFreeBytes: 1, maxBytes: 10_000, maxSegmentRawBytes: 1,
+    });
+    const recorder = new RawArchiveRecorder(writer);
+    const cursors: Array<string | null> = [];
+    vi.spyOn(recorder as any, 'connect').mockImplementation(() => { cursors.push(writer.resumeCursor); });
+    const event = (time_us: number) => Buffer.from(JSON.stringify({
+      kind: 'account', time_us, did: 'did:plc:one', account: { active: false },
+    }));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+    try {
+      recorder.start();
+      recorder['handleMessage'](event(1));
+      await writer.flush();
+      const interrupted = path.join(root, 'interrupted.ndjson.zst.partial');
+      fs.writeFileSync(interrupted, Buffer.alloc(20_000));
+      recorder['handleMessage'](event(2));
+      recorder['handleMessage'](event(3));
+      await writer.flush();
+      expect(writer.status()).toMatchObject({ eventsDropped: 2, resumeCursor: '1' });
+      fs.rmSync(interrupted);
+      vi.advanceTimersByTime(60_000);
+      expect(cursors).toEqual([null, '1']);
+      for (const cursor of [1, 2, 3]) recorder['handleMessage'](event(cursor));
+      await writer.seal();
+      expect(writer.status()).toMatchObject({ eventsRecorded: 3, resumeCursor: '3' });
+    } finally {
+      vi.useRealTimers();
+      await recorder.stop();
+    }
+  });
+
   it('replaces an upstream socket that stays open but goes silent', async () => {
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
     await new Promise(resolve => server.once('listening', resolve));

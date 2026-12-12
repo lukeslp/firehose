@@ -9,7 +9,7 @@ Type=oneshot
 User=coolhand
 Group=coolhand
 WorkingDirectory=/home/coolhand
-ExecStart=/usr/bin/ssh -F /home/coolhand/.ssh/config -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none beast /Users/luke/bin/firehose-archive-backup.sh restore-drill
+ExecStart=/usr/bin/ssh -F /home/coolhand/.ssh/config -o IdentityAgent=none -o BatchMode=yes -o ConnectTimeout=15 -o ControlMaster=no -o ControlPath=none napoleon /Users/luke/bin/firehose-archive-backup.sh restore-drill
 TimeoutStartSec=30min
 Nice=10
 IOSchedulingClass=idle

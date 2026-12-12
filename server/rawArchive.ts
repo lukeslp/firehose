@@ -239,6 +239,7 @@ export class RawArchiveWriter extends EventEmitter {
     }
     if (!this.enabled || this.pausedReason) {
       this.eventsDropped += 1;
+      if (this.pausedReason && CAPACITY_PAUSES.has(this.pausedReason)) this.emit('capacityDrop', cursor);
       return false;
     }
 
@@ -322,8 +323,8 @@ export class RawArchiveWriter extends EventEmitter {
     }
   }
 
-  status(): RawArchiveStatus {
-    const inventory = archiveFiles(this.rootDir);
+  status(skipInventory = false): RawArchiveStatus {
+    const inventory: FileInventory = skipInventory ? { sealed: [], partial: [] } : archiveFiles(this.rootDir);
     return {
       enabled: this.enabled,
       recording: this.enabled && !this.pausedReason,
@@ -356,6 +357,7 @@ export class RawArchiveWriter extends EventEmitter {
           this.eventsDropped += this.queue.length + 1;
           this.queue.length = 0;
           this.queueBytes = 0;
+          if (CAPACITY_PAUSES.has(this.pausedReason)) this.emit('capacityDrop', next.cursor);
           break;
         }
       }
@@ -516,6 +518,8 @@ export interface RawArchiveRecorderOptions {
 
 export class RawArchiveRecorder {
   private readonly writer: RawArchiveWriter;
+  private initializationFailed = false;
+  private firstMissedCursor: string | null = null;
   private ws: WebSocket | null = null;
   private reconnectTimer: NodeJS.Timeout | null = null;
   private watchdogTimer: NodeJS.Timeout | null = null;
@@ -526,8 +530,15 @@ export class RawArchiveRecorder {
   private readonly watchdogMs: number;
   private readonly recentKeys = new Set<string>();
 
-  constructor(writer = new RawArchiveWriter(), options: RawArchiveRecorderOptions = {}) {
-    this.writer = writer;
+  constructor(writer?: RawArchiveWriter, options: RawArchiveRecorderOptions = {}) {
+    try {
+      this.writer = writer ?? new RawArchiveWriter();
+    } catch (error) {
+      console.error('[RawArchive] Initialization failed:', error);
+      this.writer = new RawArchiveWriter({ enabled: false });
+      this.initializationFailed = true;
+    }
+    this.writer.on('capacityDrop', (cursor: string) => this.pauseForCapacity(cursor));
     this.stallMs = options.stallMs ?? STREAM_STALL_MS;
     this.watchdogMs = options.watchdogMs ?? STREAM_WATCHDOG_MS;
   }
@@ -535,7 +546,14 @@ export class RawArchiveRecorder {
   start() {
     if (!this.writer.isEnabled || this.running) return;
     this.running = true;
-    this.connect();
+    try {
+      this.connect();
+    } catch (error) {
+      console.error('[RawArchive] Connection initialization failed:', error);
+      this.initializationFailed = true;
+      this.running = false;
+      return;
+    }
     this.watchdogTimer = setInterval(() => this.watchdog(), this.watchdogMs);
   }
 
@@ -552,7 +570,43 @@ export class RawArchiveRecorder {
   }
 
   status() {
-    return { ...this.writer.status(), connected: this.connected };
+    const status = this.writer.status(this.initializationFailed);
+    if (this.initializationFailed) {
+      return { ...status, enabled: false, recording: false, pausedReason: 'archive initialization failed', connected: false };
+    }
+    return { ...status, connected: this.connected };
+  }
+
+  private pauseForCapacity(cursor: string) {
+    if (!this.running) return;
+    // Rotation can discard entries previously accepted into the writer queue.
+    // The sealed checkpoint is the only safe deduplication boundary now.
+    this.recentKeys.clear();
+    this.firstMissedCursor ??= cursor;
+    this.connected = false;
+    const stale = this.ws;
+    this.ws = null;
+    stale?.terminate();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    const retry = () => {
+      this.reconnectTimer = null;
+      if (!this.running) return;
+      try {
+        this.writer.maintain();
+        if (this.writer.status(true).recording) {
+          if (!this.writer.resumeCursor) {
+            console.warn('[RawArchive] Coverage gap after capacity pause: no durable replay cursor');
+            this.firstMissedCursor = null;
+          }
+          this.connect();
+          return;
+        }
+      } catch (error) {
+        console.error('[RawArchive] Capacity recovery failed:', error);
+      }
+      this.reconnectTimer = setTimeout(retry, CAPACITY_RECHECK_MS);
+    };
+    this.reconnectTimer = setTimeout(retry, CAPACITY_RECHECK_MS);
   }
 
   private connect() {
@@ -568,9 +622,11 @@ export class RawArchiveRecorder {
       if (this.ws !== ws) return;
       this.connected = true;
       this.lastActivityAt = Date.now();
-      console.log(`[RawArchive] Connected; retention=${this.writer.status().retentionHours}h quota=${this.writer.status().maxBytes} bytes`);
+      const { retentionHours, maxBytes } = this.writer.status(true);
+      console.log(`[RawArchive] Connected; retention=${retentionHours}h quota=${maxBytes} bytes`);
     });
     ws.on('message', data => {
+      if (this.ws !== ws) return;
       this.lastActivityAt = Date.now();
       this.handleMessage(Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer));
     });
@@ -610,12 +666,18 @@ export class RawArchiveRecorder {
       const { cursor, eventKey } = details;
       if (cursor === this.writer.resumeCursor && eventKey === this.writer.resumeEventKey) return;
       if (this.recentKeys.has(eventKey)) return;
+      if (this.firstMissedCursor && Number(cursor) >= Number(this.firstMissedCursor)) {
+        if (cursor !== this.firstMissedCursor) {
+          console.warn(`[RawArchive] Coverage gap: replay skipped from ${this.firstMissedCursor} to ${cursor}`);
+        }
+        this.firstMissedCursor = null;
+      }
+      if (!this.writer.record(data, cursor, eventKey)) return;
       this.recentKeys.add(eventKey);
       if (this.recentKeys.size > 100_000) {
         const oldest = this.recentKeys.values().next().value;
         if (oldest) this.recentKeys.delete(oldest);
       }
-      this.writer.record(data, cursor, eventKey);
     } catch (error) {
       console.error('[RawArchive] Invalid Jetstream event:', error instanceof Error ? error.message : error);
     }

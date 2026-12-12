@@ -1,4 +1,4 @@
-CREATE TABLE `statsMinuteLanguage` (
+CREATE TABLE IF NOT EXISTS `statsMinuteLanguage` (
 	`minuteTimestamp` integer NOT NULL,
 	`language` text NOT NULL,
 	`postsCount` integer DEFAULT 0 NOT NULL,
@@ -8,14 +8,14 @@ CREATE TABLE `statsMinuteLanguage` (
 	PRIMARY KEY(`minuteTimestamp`, `language`)
 );
 --> statement-breakpoint
-CREATE TABLE `statsMinuteContentType` (
+CREATE TABLE IF NOT EXISTS `statsMinuteContentType` (
 	`minuteTimestamp` integer NOT NULL,
 	`contentType` text NOT NULL,
 	`postsCount` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`minuteTimestamp`, `contentType`)
 );
 --> statement-breakpoint
-CREATE TABLE `statsMinuteLabel` (
+CREATE TABLE IF NOT EXISTS `statsMinuteLabel` (
 	`minuteTimestamp` integer NOT NULL,
 	`label` text NOT NULL,
 	`postsCount` integer DEFAULT 0 NOT NULL,
