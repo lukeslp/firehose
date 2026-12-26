@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import type { ObservatoryStatus } from "../shared/accessibility";
@@ -54,7 +55,7 @@ type Snapshot = {
 
 const snapshotPath = () =>
   process.env.OBSERVATORY_SNAPSHOT_PATH ??
-  "/home/coolhand/firehose-data/observatory/public-snapshot.json";
+  path.join(homedir(), "firehose-data", "observatory", "public-snapshot.json");
 
 const EMPTY_STATUS: ObservatoryStatus = {
   state: "collecting",

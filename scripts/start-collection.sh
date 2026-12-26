@@ -1,4 +1,5 @@
 #!/bin/bash
+APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 #
 # Start Bluesky firehose collection window
 # Part of stratified sampling system for corpus linguistics research
@@ -31,7 +32,7 @@ esac
 # Check if firehose service is running
 if ! pgrep -f "node.*firehose" > /dev/null; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: Firehose service not running"
-  echo "Start the main service first: python /home/coolhand/service_manager.py start firehose"
+  echo "Start the main service first: systemctl start firehose.service"
   exit 1
 fi
 
@@ -47,7 +48,7 @@ if echo "$RESPONSE" | grep -q "success"; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Filters: English only, original posts, 10-500 words, minimal URLs/mentions"
   
   # Log to collection manifest
-  MANIFEST="/home/coolhand/html/firehose/collection-manifest.log"
+  MANIFEST="$APP_ROOT/collection-manifest.log"
   echo "$(date '+%Y-%m-%d %H:%M:%S'),window_start,$WINDOW" >> "$MANIFEST"
   
   exit 0

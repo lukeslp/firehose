@@ -1,4 +1,5 @@
 #!/bin/bash
+APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 #
 # Stop Bluesky firehose collection window
 # Logs statistics from the completed collection period
@@ -13,7 +14,7 @@ if echo "$STATUS" | grep -q '"enabled":true'; then
   WINDOW=$(echo "$STATUS" | grep -o '"currentWindow":"[^"]*"' | cut -d'"' -f4)
   
   # Get database stats
-  DB_COUNT=$(sqlite3 /home/coolhand/html/firehose/firehose.db \
+  DB_COUNT=$(sqlite3 "$APP_ROOT/firehose.db" \
     "SELECT COUNT(*) FROM posts WHERE collectionWindow='$WINDOW';" 2>/dev/null || echo "0")
   
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] Stopping collection window: $WINDOW"
@@ -28,7 +29,7 @@ if echo "$RESPONSE" | grep -q "success"; then
   
   # Log to collection manifest
   if [ -n "$WINDOW" ]; then
-    MANIFEST="/home/coolhand/html/firehose/collection-manifest.log"
+    MANIFEST="$APP_ROOT/collection-manifest.log"
     echo "$(date '+%Y-%m-%d %H:%M:%S'),window_stop,$WINDOW,$DB_COUNT" >> "$MANIFEST"
   fi
   

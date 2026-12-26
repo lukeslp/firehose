@@ -2,11 +2,16 @@
 
 Production URL: `https://dr.eamer.dev/bluesky/firehose/` · Loopback service:
 `127.0.0.1:5052` · Unit: `firehose.service` · Working tree:
-`/home/coolhand/servers/firehose` · Aggregate database:
-`/home/coolhand/servers/firehose/firehose.db`
+`/home/firehose/servers/firehose` · Aggregate database:
+`/home/firehose/servers/firehose/firehose.db`
 
-Native systemd and the live Caddyfile are authoritative on drummer. The legacy
+Native systemd and the live Caddyfile are authoritative on the collection host. The legacy
 `service_manager.py` / `sm` registry is not the production control plane.
+
+The sample units assume a dedicated `firehose` user and group with a home
+at `/home/firehose`. Set `FIREHOSE_NODE` to the absolute path of the Node
+executable used to build the native dependencies. Review the paths and
+environment files before installing any unit.
 
 ## Storage model
 
@@ -77,7 +82,7 @@ is the safety mechanism when traffic or payload sizes grow.
 
 ```dotenv
 RAW_ARCHIVE_ENABLED=0
-RAW_ARCHIVE_DIR=/home/coolhand/firehose-data/raw
+RAW_ARCHIVE_DIR=/home/firehose/firehose-data/raw
 RAW_ARCHIVE_RETENTION_HOURS=24
 RAW_ARCHIVE_MAX_BYTES=2147483648
 RAW_ARCHIVE_MIN_FREE_BYTES=10737418240
@@ -104,88 +109,27 @@ Important fields: `enabled`, `connected`, `recording`, `pausedReason`,
 `sealedBytes`, `segmentCount`, `partialCount`, `eventsRecorded`,
 `eventsDropped`, `lastEventAt`, `lastSealedAt`, and `resumeCursor`.
 
-On drummer, inspect the path directly without printing post content:
+On the collection host, inspect the path directly without printing post content:
 
 ```bash
-du -sh /home/coolhand/firehose-data/raw
-find /home/coolhand/firehose-data/raw -type f -name '*.manifest.json' -print
+du -sh /home/firehose/firehose-data/raw
+find /home/firehose/firehose-data/raw -type f -name '*.manifest.json' -print
 ```
 
 ## Off-host retention
 
-The three archive units on drummer target Galactus on `napoleon`. The
-2026-12-11 review reported all three timers disabled. The checked-in units
-alone provide no off-host coverage. The remote script refuses to use the
-internal disk if the volume is absent and requires at least 100 GiB free.
+Use separate machines for collection and backup. The sample units use the
+`firehose` account and SSH alias `backup-host`. On that host, configure
+`archive-host` for read access to sealed segments only. Install
+`deploy/backup/firehose-archive-backup.sh` in the backup account’s `~/bin`.
+Set `FIREHOSE_BACKUP_VOLUME` to the mounted backup volume on that machine
+or mount it at `/Volumes/Backup`. Set `FIREHOSE_SOURCE_HOST` if you use
+a different SSH alias. The script checks the mount and available space first.
 
-The September 2026 checks predate the host change. After the volume was
-remounted on September 3, the 09:06 UTC baseline showed 80 sealed pairs on
-drummer and 80 verified pairs on Galactus. Broad mirroring to geepers was
-suspended due to low space. Keep its 100 GiB destination guard in force.
-
-Destination:
-
-```text
-/Volumes/Galactus/Data/Backups/Firehose/raw
-```
-
-Only sealed `.ndjson.zst` segments and their manifests are transferred. The
-job never copies `.partial` files or the mutable recorder checkpoint. Each new
-segment is checked against the manifest byte count and SHA-256 before a local
-`.verified` marker is written. Transfer is additive/idempotent; Galactus keeps
-30 days under this dedicated root.
-
-From a checkout on napoleon, install the script from its existing source path
-and verify that the volume is mounted and the source is reachable.
-
-```bash
-mount | grep ' on /Volumes/Galactus '
-df -h /Volumes/Galactus
-ssh -o BatchMode=yes drummer test -d /home/coolhand/firehose-data/raw
-install -d /Users/luke/bin
-install -m 0700 deploy/beast/firehose-archive-backup.sh /Users/luke/bin/firehose-archive-backup.sh
-```
-
-The default `backup` mode performs
-the bounded hourly transfer. `audit` recomputes every destination checksum and
-compares a consistent source manifest inventory; `restore-drill` additionally
-copies the newest sealed pair to an isolated temporary directory, verifies it,
-and removes the temporary copy. Audit and restore modes never apply retention.
-Keep scheduling on drummer. Verify that the `napoleon` SSH alias for
-`coolhand` reaches the account with volume access. Save the installed units
-before replacing them. From the drummer checkout, with operator privileges,
-install and test the three jobs in order while the timers remain disabled.
-
-```bash
-install -m 0644 deploy/firehose-archive-*.service deploy/firehose-archive-*.timer /etc/systemd/system/
-systemctl daemon-reload
-systemctl start firehose-archive-backup.service
-systemctl start firehose-archive-integrity.service
-systemctl start firehose-archive-restore-drill.service
-journalctl -u firehose-archive-backup.service -u firehose-archive-integrity.service -u firehose-archive-restore-drill.service --since today
-```
-
-Confirm successful transfer, a nonzero inventory with all source pairs verified
-and a passing restore drill before enabling any timer. Check
-`~/Library/Logs/firehose-archive-backup.log` on napoleon. To roll back, keep
-the timers disabled, restore the saved units and reload systemd.
-
-Beast's existing GitHub collector is separate. It runs nightly to Galactus and
-verifies its own promoted run. Galactus's later additive mirror to `geepers` is
-not currently a second durable copy: geepers was full on 2026-09-02. The mirror
-script was corrected to exit nonzero when any selected path fails; its tracked
-copy is `~/admin/bin/beast-mirror-to-geepers.sh`. No geepers data was removed
-in this change.
-
-Do not put the spool under a broad backup root unless that backup explicitly
-excludes or budgets it; otherwise each local day can be multiplied across
-snapshots.
-
-Additional tiers should likewise ship **sealed files and their manifests only**.
-Immutable files make `rsync --ignore-existing` or object-storage upload simple.
-Delete local sealed segments only through the recorder's time/byte policy. The
-accessibility publisher is the only current Parquet projection; do not
-re-inflate the general firehose into row-per-post SQLite.
+Keep timers disabled until a manual backup, audit and restore drill succeed.
+Use the script’s `audit` and `restore-drill` arguments for the latter checks.
+Verify the remote account, SSH configuration, retention and permissions on
+both hosts before enabling scheduled transfers.
 
 ## Accessibility observatory
 
@@ -219,12 +163,12 @@ Install and verify without enabling timers:
 ```bash
 bash observatory/install-venv.sh
 observatory/.venv/bin/python -m unittest -v observatory/test_publisher.py
-install -d -m 0700 /home/coolhand/firehose-data/observatory
+install -d -m 0700 /home/firehose/firehose-data/observatory
 install -m 0600 deploy/firehose-observatory.env.example /etc/dreamer/firehose-observatory.env
 ```
 
 The `/etc/dreamer` install and systemd unit install require operator privileges.
-Hugging Face authentication comes from the existing drummer login; never put a
+Hugging Face authentication comes from the service account; never put a
 token in the example environment file or a unit. Before enabling publication,
 run an ingest and a dry-run publish, inspect only aggregate/schematic output,
 and confirm the dataset account with a non-secret identity check.
@@ -242,7 +186,7 @@ firehose-observatory-readiness.timer
 
 The publisher runs at 03:15 UTC. The readiness verifier follows at 04:00 UTC
 and writes mode-0600 JSON reports beneath
-`/home/coolhand/firehose-data/observatory/readiness/`. It downloads every
+`/home/firehose/firehose-data/observatory/readiness/`. It downloads every
 artifact from one immutable Hugging Face revision, requires exact agreement
 between the remote manifest and local `published_files` ledger, validates the
 latest complete month's Parquet schemas, counts, and checksums, compares stable
@@ -259,7 +203,7 @@ observatory/.venv/bin/python observatory/readiness.py --require-complete
 ```
 
 When enabled, the archive integrity audit runs daily at 04:30 UTC and the
-restore drill runs Sundays at 05:00 UTC. Both execute the same napoleon script
+restore drill runs Sundays at 05:00 UTC. Both execute the same backup script
 used by the hourly backup, so mount and free-space checks apply consistently.
 
 Rollback is independent of the dashboard: disable the observatory timers and
@@ -277,14 +221,14 @@ systemctl show firehose -p MainPID -p ActiveEnterTimestamp -p WorkingDirectory
 ss -lntp | grep ':5052'
 curl -sS http://127.0.0.1:5052/
 curl -sS https://dr.eamer.dev/bluesky/firehose/
-df -h /home/coolhand
-du -sh /home/coolhand/servers/firehose/firehose.db*
+df -h /home/firehose
+du -sh /home/firehose/servers/firehose/firehose.db*
 ```
 
 Query counts without exposing post text:
 
 ```bash
-sqlite3 /home/coolhand/servers/firehose/firehose.db \
+sqlite3 /home/firehose/servers/firehose/firehose.db \
   "select 'posts', count(*) from posts union all select 'minutes', count(*) from statsMinute;"
 ```
 
@@ -338,7 +282,7 @@ before it binds its port.
   configured floor. Do not lower the floor casually. Both capacity pauses
   (this one and the quota pause) clear on their own within a minute of space
   returning, as of PR #2. Before that, they lasted until a restart: the
-  archive was silent from Sept 27 to Nov 2, 2026 while drummer had recovered
+  archive was silent from Sept 27 to Nov 2, 2026 while the collection host had recovered
   to 21 GB free.
 - `pausedReason: writer error`: zstd or the filesystem failed. Preserve the
   `.partial` file, fix the cause, then restart after checking capacity.

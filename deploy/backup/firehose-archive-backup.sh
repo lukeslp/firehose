@@ -1,11 +1,12 @@
 #!/bin/bash
-# Pull sealed Bluesky firehose segments from drummer to the Galactus backup tier.
+# Pull sealed Bluesky firehose segments to a mounted backup volume.
 
 set -euo pipefail
 
-SOURCE_HOST=drummer
-SOURCE_DIR=/home/coolhand/firehose-data/raw/
-DEST_DIR=/Volumes/Galactus/Data/Backups/Firehose/raw
+SOURCE_HOST="${FIREHOSE_SOURCE_HOST:-archive-host}"
+VOLUME="${FIREHOSE_BACKUP_VOLUME:-/Volumes/Backup}"
+SOURCE_DIR=/home/firehose/firehose-data/raw/
+DEST_DIR="$VOLUME/Data/Backups/Firehose/raw"
 LOG_DIR="$HOME/Library/Logs"
 LOG_FILE="$LOG_DIR/firehose-archive-backup.log"
 RETENTION_DAYS=30
@@ -29,40 +30,40 @@ log() {
   echo "[$(/bin/date '+%Y-%m-%d %H:%M:%S')] $*" | /usr/bin/tee -a "$LOG_FILE"
 }
 
-if ! /sbin/mount | /usr/bin/grep -q ' on /Volumes/Galactus '; then
-  log 'ERROR: Galactus is not mounted; refusing to use the internal disk'
+if ! /sbin/mount | /usr/bin/grep -Fq " on $VOLUME ("; then
+  log 'ERROR: the backup volume is not mounted; refusing to use the internal disk'
   exit 1
 fi
 
-available_kib=$(/bin/df -Pk /Volumes/Galactus | /usr/bin/awk 'NR == 2 {print $4}')
+available_kib=$(/bin/df -Pk "$VOLUME" | /usr/bin/awk 'NR == 2 {print $4}')
 available_bytes=$((available_kib * 1024))
 if [ "$available_bytes" -lt "$MIN_DEST_FREE_BYTES" ]; then
-  log "ERROR: Galactus has $available_bytes free bytes; minimum is $MIN_DEST_FREE_BYTES"
+  log "ERROR: the backup volume has $available_bytes free bytes; minimum is $MIN_DEST_FREE_BYTES"
   exit 1
 fi
 
 if ! /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 "$SOURCE_HOST" \
-  /usr/bin/test -d /home/coolhand/firehose-data/raw; then
-  log 'ERROR: drummer archive source is unavailable'
+  /usr/bin/test -d /home/firehose/firehose-data/raw; then
+  log 'ERROR: the archive source is unavailable'
   exit 1
 fi
 
 /bin/mkdir -p "$DEST_DIR"
-/bin/chmod 700 /Volumes/Galactus/Data/Backups/Firehose "$DEST_DIR"
+/bin/chmod 700 "$VOLUME"/Data/Backups/Firehose "$DEST_DIR"
 
 audit_tmp=
 if [ "$MODE" != backup ]; then
   audit_tmp=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/firehose-archive-audit.XXXXXX")
   trap '/bin/rm -rf "$audit_tmp"' EXIT
   /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 "$SOURCE_HOST" \
-    "/usr/bin/find /home/coolhand/firehose-data/raw -type f -name '*.manifest.json' -printf '%P\\n'" \
+    "/usr/bin/find /home/firehose/firehose-data/raw -type f -name '*.manifest.json' -printf '%P\\n'" \
     | /usr/bin/sort > "$audit_tmp/source-manifests"
   /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=15 "$SOURCE_HOST" \
-    "/usr/bin/find /home/coolhand/firehose-data/raw -type f -name '*.ndjson.zst' -printf '%P\\n'" \
+    "/usr/bin/find /home/firehose/firehose-data/raw -type f -name '*.ndjson.zst' -printf '%P\\n'" \
     | /usr/bin/sed 's/\.ndjson\.zst$/.manifest.json/' \
     | /usr/bin/sort > "$audit_tmp/source-segment-pairs"
   if ! /usr/bin/cmp -s "$audit_tmp/source-manifests" "$audit_tmp/source-segment-pairs"; then
-    log 'ERROR: drummer has an unpaired sealed segment or manifest'
+    log 'ERROR: the archive host has an unpaired sealed segment or manifest'
     exit 1
   fi
 fi
@@ -151,11 +152,11 @@ if [ "$MODE" != backup ]; then
     "$audit_tmp/source-manifests" "$audit_tmp/destination-manifests" \
     | /usr/bin/wc -l | /usr/bin/tr -d ' ')
   if [ "$missing_count" -ne 0 ]; then
-    log "ERROR: $missing_count source manifest(s) are absent from Galactus"
+    log "ERROR: $missing_count source manifest(s) are absent from the backup volume"
     exit 1
   fi
   if ! /usr/bin/cmp -s "$audit_tmp/destination-manifests" "$audit_tmp/destination-segment-pairs"; then
-    log 'ERROR: Galactus has an unpaired sealed segment or manifest'
+    log 'ERROR: the backup volume has an unpaired sealed segment or manifest'
     exit 1
   fi
   log "Integrity audit: $source_count source manifest(s), $destination_count destination manifest(s), $audited checksum pair(s) passed"

@@ -1,6 +1,7 @@
 #!/bin/bash
+APP_ROOT="$(cd "$(dirname "$0")/.." && pwd)" || exit 1
 # Disable firehose collection and log it
-LOG_FILE="/home/coolhand/html/firehose/scripts/collection.log"
+LOG_FILE="$APP_ROOT/scripts/collection.log"
 
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] Disabling 24-hour collection..." >> "$LOG_FILE"
 
